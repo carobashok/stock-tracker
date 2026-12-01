@@ -1124,11 +1124,8 @@ elif page == "🏦 Fixed Deposits":
                     act1, act2, act3 = st.columns(3)
 
                     with act1:
-                        if st.button("✏️ Mark Renewed", key=f"renew_{f['id']}"):
-                            db_update('fixed_deposits', {'status': 'Renewed'}, 'id', f['id'])
-                            invalidate_fd_cache()
-                            st.success("Marked as renewed.")
-                            st.rerun()
+                        if st.button("🔄 Renew FD", key=f"renew_btn_{f['id']}"):
+                            st.session_state[f"renewing_{f['id']}"] = True
 
                     with act2:
                         if st.button("✅ Mark Matured", key=f"mature_{f['id']}"):
@@ -1143,6 +1140,93 @@ elif page == "🏦 Fixed Deposits":
                             invalidate_fd_cache()
                             st.success("Deleted.")
                             st.rerun()
+
+                    # ── Renewal Form (inline, shown on click) ─────────────────
+                    if st.session_state.get(f"renewing_{f['id']}"):
+                        st.markdown("#### 🔄 Renew this FD")
+                        st.caption("Old FD will be marked **Renewed**. A new FD record will be created.")
+
+                        rn_c1, rn_c2 = st.columns(2)
+                        with rn_c1:
+                            rn_principal = st.number_input(
+                                "New Principal (₹)", value=float(mat_amount),
+                                min_value=1000.0, step=1000.0, key=f"rn_p_{f['id']}",
+                                help="Defaults to maturity amount — change if withdrawing interest")
+                            rn_rate = st.number_input(
+                                "New Interest Rate (% p.a.)", value=rate,
+                                min_value=0.1, max_value=15.0, step=0.05,
+                                format="%.2f", key=f"rn_r_{f['id']}")
+                            rn_fd_number = st.text_input(
+                                "New FD Number", placeholder="e.g. FD00234567",
+                                key=f"rn_fn_{f['id']}")
+                        with rn_c2:
+                            rn_start = st.date_input(
+                                "New Start Date", value=mat_dt, key=f"rn_sd_{f['id']}")
+                            rn_maturity = st.date_input(
+                                "New Maturity Date",
+                                value=mat_dt.replace(year=mat_dt.year + 1),
+                                key=f"rn_md_{f['id']}")
+                            rn_source = st.selectbox(
+                                "Source of Funds", FUND_SOURCES,
+                                index=FUND_SOURCES.index('Matured FD'),
+                                key=f"rn_src_{f['id']}")
+
+                        # Preview new FD
+                        if rn_maturity > rn_start:
+                            rn_mat_amt = calc_maturity(rn_principal, rn_rate, rn_start, rn_maturity, f['fd_type'], f['payout_frequency'])
+                            rn_tenure = (rn_maturity - rn_start).days
+                            st.markdown(f"""
+| | |
+|---|---|
+| Tenure | {rn_tenure} days ({round(rn_tenure/365,1)} yrs) |
+| New Maturity Amount | {fmt_inr(rn_mat_amt)} |
+| Total Interest | {fmt_inr(rn_mat_amt - rn_principal)} |
+""")
+
+                        btn_c1, btn_c2 = st.columns(2)
+                        with btn_c1:
+                            if st.button("✅ Confirm Renewal", type="primary", key=f"rn_confirm_{f['id']}"):
+                                if rn_maturity <= rn_start:
+                                    st.error("Maturity date must be after start date.")
+                                else:
+                                    rn_mat_amt = calc_maturity(rn_principal, rn_rate, rn_start, rn_maturity, f['fd_type'], f['payout_frequency'])
+                                    # 1. Mark old FD as Renewed
+                                    db_update('fixed_deposits', {
+                                        'status': 'Renewed',
+                                        'notes': (f.get('notes') or '') + f' | Renewed on {date.today().isoformat()}'
+                                    }, 'id', f['id'])
+                                    # 2. Create new FD record
+                                    new_fd = {
+                                        'bank_name': f['bank_name'],
+                                        'fd_number': rn_fd_number or None,
+                                        'holder_name': f['holder_name'],
+                                        'relationship': f['relationship'],
+                                        'principal': rn_principal,
+                                        'interest_rate': rn_rate,
+                                        'fd_type': f['fd_type'],
+                                        'payout_frequency': f['payout_frequency'],
+                                        'start_date': rn_start.isoformat(),
+                                        'maturity_date': rn_maturity.isoformat(),
+                                        'maturity_amount': rn_mat_amt,
+                                        'auto_renewal': f.get('auto_renewal', False),
+                                        'is_senior_citizen': f.get('is_senior_citizen', False),
+                                        'is_tax_saving': f.get('is_tax_saving', False),
+                                        'tds_applicable': f.get('tds_applicable', True),
+                                        'source_of_funds': rn_source,
+                                        'nominee': f.get('nominee'),
+                                        'notes': f"Renewed from FD {f.get('fd_number') or f['id'][:8]}",
+                                        'status': 'Active',
+                                    }
+                                    db_insert('fixed_deposits', new_fd)
+                                    invalidate_fd_cache()
+                                    st.session_state[f"renewing_{f['id']}"] = False
+                                    st.success(f"✅ FD renewed! New FD of {fmt_inr(rn_principal)} @ {rn_rate}% created.")
+                                    st.balloons()
+                                    st.rerun()
+                        with btn_c2:
+                            if st.button("❌ Cancel", key=f"rn_cancel_{f['id']}"):
+                                st.session_state[f"renewing_{f['id']}"] = False
+                                st.rerun()
 
     # ── TAB 2: ADD FD ─────────────────────────────────────────────────────────
     with tab2:
